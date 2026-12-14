@@ -606,7 +606,7 @@ def item_rows(parsed: dict, batch: List[dict], output_key: str = "en") -> List[d
 
 
 def item_recipe(name: str, instructions: str, batch_size: int = 12,
-                output_key: str = "en", output_tokens: int = 8192) -> JsonRecipe:
+                output_key: str = "en", output_tokens: int = 2048) -> JsonRecipe:
     """The generic batch-item recipe: `instructions` describes the task.
 
     See the module contract above: items in, `{"translations": [...]}` out.
@@ -638,5 +638,5 @@ def twi_to_english_recipe(batch_size: int = 12,
         instructions=instructions,
         batch_size=batch_size,
         output_key="en",
-        output_tokens=16384,
+        output_tokens=2048,
     )
