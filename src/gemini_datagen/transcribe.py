@@ -14,9 +14,17 @@ from typing import Callable, List, Optional, Sequence, Tuple, Union
 
 from .config import RunConfig, TTSConfig
 from .lang import Language, resolve, resolve_transcribe_language_codes
+from .live_limits import (LiveQuotaLimiter, estimate_audio_tokens,
+                          estimate_text_tokens, quota_for)
 
 DEFAULT_TRANSCRIBE_MODEL = "models/gemini-3.5-transcribe-live"
 DEFAULT_SAMPLE_RATE = 24000
+
+
+def _tts_config(config: Optional[RunConfig]) -> TTSConfig:
+    if isinstance(config, RunConfig):
+        return config.tts
+    return config or TTSConfig()
 
 
 def is_live_model(model: str) -> bool:
@@ -170,6 +178,7 @@ async def transcribe_audio_async(
     api_key_env: str = "GEMINI_API_KEY",
     timeout: float = 30.0,
     on_interim: Optional[Callable[[str], None]] = None,
+    quota_limiter: Optional[LiveQuotaLimiter] = None,
 ) -> str:
     """Transcribe audio asynchronously using the Gemini Live API.
 
@@ -185,6 +194,7 @@ async def transcribe_audio_async(
         api_key_env: Environment variable holding the Gemini API key.
         timeout: Maximum seconds to wait for transcription.
         on_interim: Optional callback invoked with low-latency interim transcription updates.
+        quota_limiter: Optional prebuilt Live quota limiter, mainly for tests and long-running callers.
     """
     # Check for mock or custom test backends
     if backend and backend != "gemini-live":
@@ -202,6 +212,12 @@ async def transcribe_audio_async(
 
     # Strictly enforce Live models
     resolved_model = validate_live_model(model)
+    tts_cfg = _tts_config(config)
+    limiter = quota_limiter or LiveQuotaLimiter(
+        quota_for(resolved_model, strict=tts_cfg.live_quota_strict),
+        safety=tts_cfg.live_quota_safety,
+        cooldown=tts_cfg.live_quota_cooldown,
+    )
 
     try:
         from google import genai
@@ -209,7 +225,7 @@ async def transcribe_audio_async(
     except ImportError as exc:  # pragma: no cover
         raise RuntimeError(
             "The Gemini Live transcription backend needs the google-genai SDK:\n"
-            "    pip install 'afrispeech-synth[gemini]'"
+            "    pip install 'gemini-datagen[gemini]'"
         ) from exc
 
     from .env import load as load_env
@@ -261,48 +277,59 @@ async def transcribe_audio_async(
     async def _stream_one_pcm_chunk(pcm_chunk: bytes) -> str:
         chunk_duration = len(pcm_chunk) / (rate * 2) if rate else 0
         effective_timeout = max(timeout, chunk_duration + 30.0)
+        prompt_hints = list(hints) + list(custom_vocabulary or [])
+        await limiter.acquire(
+            requests=1,
+            tokens=estimate_text_tokens(" ".join(prompt_hints)),
+            audio_tokens=estimate_audio_tokens(
+                len(pcm_chunk), rate, tts_cfg.audio_tokens_per_second),
+        )
 
-        async with client.aio.live.connect(model=resolved_model, config=connect_config) as session:
-            chunk_size = int(rate * 2 * 0.1)
-            audio_done = asyncio.Event()
+        try:
+            async with client.aio.live.connect(model=resolved_model, config=connect_config) as session:
+                chunk_size = int(rate * 2 * 0.1)
+                audio_done = asyncio.Event()
 
-            async def _send_audio():
-                for i in range(0, len(pcm_chunk), chunk_size):
-                    chunk = pcm_chunk[i : i + chunk_size]
-                    await session.send_realtime_input(
-                        audio=types.Blob(data=chunk, mime_type=f"audio/pcm;rate={rate}")
-                    )
-                    await asyncio.sleep(0.01)
-                await session.send_realtime_input(audio_stream_end=True)
-                audio_done.set()
+                async def _send_audio():
+                    for i in range(0, len(pcm_chunk), chunk_size):
+                        chunk = pcm_chunk[i : i + chunk_size]
+                        await session.send_realtime_input(
+                            audio=types.Blob(data=chunk, mime_type=f"audio/pcm;rate={rate}")
+                        )
+                        await asyncio.sleep(0.01)
+                    await session.send_realtime_input(audio_stream_end=True)
+                    audio_done.set()
 
-            transcript_parts: List[str] = []
+                transcript_parts: List[str] = []
 
-            async def _listen():
-                async for msg in session.receive():
-                    sc = msg.server_content
-                    if not sc:
-                        continue
-                    if (
-                        on_interim
-                        and sc.interim_input_transcription
-                        and sc.interim_input_transcription.text
-                    ):
-                        on_interim(sc.interim_input_transcription.text)
-                    if sc.input_transcription and sc.input_transcription.text:
-                        transcript_parts.append(sc.input_transcription.text)
-                    if audio_done.is_set() and (sc.generation_complete or sc.turn_complete):
-                        break
+                async def _listen():
+                    async for msg in session.receive():
+                        sc = msg.server_content
+                        if not sc:
+                            continue
+                        if (
+                            on_interim
+                            and sc.interim_input_transcription
+                            and sc.interim_input_transcription.text
+                        ):
+                            on_interim(sc.interim_input_transcription.text)
+                        if sc.input_transcription and sc.input_transcription.text:
+                            transcript_parts.append(sc.input_transcription.text)
+                        if audio_done.is_set() and (sc.generation_complete or sc.turn_complete):
+                            break
 
-            sender_task = asyncio.create_task(_send_audio())
-            listener_task = asyncio.create_task(_listen())
-            try:
-                await asyncio.wait_for(asyncio.gather(sender_task, listener_task), timeout=effective_timeout)
-            except asyncio.TimeoutError:
-                sender_task.cancel()
-                listener_task.cancel()
+                sender_task = asyncio.create_task(_send_audio())
+                listener_task = asyncio.create_task(_listen())
+                try:
+                    await asyncio.wait_for(asyncio.gather(sender_task, listener_task), timeout=effective_timeout)
+                except asyncio.TimeoutError:
+                    sender_task.cancel()
+                    listener_task.cancel()
 
-            return " ".join(transcript_parts).strip()
+                return " ".join(transcript_parts).strip()
+        except Exception as exc:
+            limiter.note_error(exc)
+            raise
 
     results: List[str] = []
     for pcm_chunk, _, _ in chunks:
@@ -325,6 +352,7 @@ def transcribe_audio(
     api_key_env: str = "GEMINI_API_KEY",
     timeout: float = 30.0,
     on_interim: Optional[Callable[[str], None]] = None,
+    quota_limiter: Optional[LiveQuotaLimiter] = None,
 ) -> str:
     """Synchronously transcribe audio using the Gemini Live API."""
     return asyncio.run(
@@ -340,5 +368,6 @@ def transcribe_audio(
             api_key_env=api_key_env,
             timeout=timeout,
             on_interim=on_interim,
+            quota_limiter=quota_limiter,
         )
     )

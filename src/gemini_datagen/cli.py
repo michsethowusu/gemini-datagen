@@ -1,12 +1,12 @@
 """Command line interface.
 
-    afrispeech-synth run config.yaml            # the whole pipeline
-    afrispeech-synth run config.yaml --dry-run  # select sentences only
-    afrispeech-synth select --lang twi --source corpus:twi --max-sentences 2000
-    afrispeech-synth synth  config.yaml         # resume synthesis only
-    afrispeech-synth package config.yaml        # rebuild parquet from the work dir
-    afrispeech-synth push    config.yaml --repo AfriSpeech/twi-synthetic-speech
-    afrispeech-synth langs --search yor
+    gemini-datagen run config.yaml            # the whole pipeline
+    gemini-datagen run config.yaml --dry-run  # select sentences only
+    gemini-datagen select --lang twi --source corpus:twi --max-sentences 2000
+    gemini-datagen synth  config.yaml         # resume synthesis only
+    gemini-datagen package config.yaml        # rebuild parquet from the work dir
+    gemini-datagen push    config.yaml --repo AfriSpeech/twi-synthetic-speech
+    gemini-datagen langs --search yor
 """
 from __future__ import annotations
 
@@ -41,6 +41,8 @@ def _config_from_args(args) -> config_module.RunConfig:
         ("min_chars", "select.min_chars"), ("max_chars", "select.max_chars"),
         ("backend", "tts.backend"), ("model", "tts.model"),
         ("concurrency", "tts.concurrency"), ("rpm", "tts.rpm"),
+        ("live_quota_safety", "tts.live_quota_safety"),
+        ("live_quota_cooldown", "tts.live_quota_cooldown"),
         ("repo", "package.push_to"),
     ]:
         value = getattr(args, flag, None)
@@ -50,6 +52,8 @@ def _config_from_args(args) -> config_module.RunConfig:
         overrides["tts.voice"] = args.voice.strip()
     if getattr(args, "voices", None):
         overrides["tts.voices"] = [v.strip() for v in args.voices.split(",") if v.strip()]
+    if getattr(args, "live_quota_strict", None) is not None:
+        overrides["tts.live_quota_strict"] = args.live_quota_strict
     if getattr(args, "transcribe", False):
         overrides["tts.transcribe"] = True
     if getattr(args, "transcribe_model", None):
@@ -133,7 +137,7 @@ def cmd_text(args) -> int:
             print("error: a prompt argument or piped input is required", file=sys.stderr)
             return 1
 
-    config = _config_from_args(args) if getattr(args, "config", None) else None
+    config = _config_from_args(args)
     result = generate_text(
         prompt=prompt,
         config=config,
@@ -155,7 +159,7 @@ def cmd_transcribe(args) -> int:
 
     vocab = [v.strip() for v in args.vocab.split(",") if v.strip()] if getattr(args, "vocab", None) else None
     codes = [c.strip() for c in args.langs.split(",") if c.strip()] if getattr(args, "langs", None) else None
-    config = _config_from_args(args) if getattr(args, "config", None) else None
+    config = _config_from_args(args)
     backend = getattr(args, "backend", None)
 
     on_interim = None
@@ -222,7 +226,7 @@ def cmd_samples(args) -> int:
                                  all_voices=args.all_voices,
                                  distinct=args.distinct,
                                  compress=args.compress)
-    print(f"\n{len(built)} samples in {args.dir}. Next: afrispeech-synth space "
+    print(f"\n{len(built)} samples in {args.dir}. Next: gemini-datagen space "
           f"--dir {args.dir} --repo org/name")
     return 0
 
@@ -256,6 +260,7 @@ def cmd_space(args) -> int:
 
 
 def cmd_models(args) -> int:
+    from .live_limits import CATALOG
     from .live_models import DEFAULT, MODELS
 
     print("Gemini Live models that generate speech — set one as `tts.model` "
@@ -265,6 +270,13 @@ def cmd_models(args) -> int:
         mark = " *" if model.name == DEFAULT else "  "
         print(f"{mark}{model.name:46s} {model.probe:10s} {model.label}")
         print(f"   {'':46s} {'':10s} {model.note}")
+    print("\nPer-minute Live quotas enforced by this build (unlimited shown as -):")
+    print(f"  {'model':46s} {'requests':>10s} {'tokens':>10s} {'audio tokens':>14s}")
+    for quota in CATALOG.values():
+        req = quota.requests_per_minute if quota.requests_per_minute is not None else "-"
+        tok = quota.tokens_per_minute if quota.tokens_per_minute is not None else "-"
+        audio = quota.audio_tokens_per_minute if quota.audio_tokens_per_minute is not None else "-"
+        print(f"  {quota.model:46s} {str(req):>10s} {str(tok):>10s} {str(audio):>14s}")
     print("\n  * default. Probe = one sentence in each of Twi, Ewe, Dagbani, Ga and "
           "Hausa,\n    scored against what the model said it spoke.", file=sys.stderr)
     print("  The Live transcription model is models/gemini-3.5-transcribe-live.", file=sys.stderr)
@@ -295,13 +307,23 @@ def cmd_init(args) -> int:
     config.tts.context = f"speak in {language.name} accent"
     path = args.config or f"{language.code}.yaml"
     config_module.dump(config, path)
-    print(f"Wrote {path}. Edit it, then: afrispeech-synth run {path}")
+    print(f"Wrote {path}. Edit it, then: gemini-datagen run {path}")
     return 0
+
+
+def _add_live_quota_flags(sub) -> None:
+    sub.add_argument("--live-quota-strict", action="store_true", default=None,
+                     help="Fail fast on Live models with no per-minute quota metadata")
+    sub.add_argument("--live-quota-safety", type=float,
+                     help="Fraction of each Live per-minute quota to use (default: 0.9)")
+    sub.add_argument("--live-quota-cooldown", type=float,
+                     help="Seconds to pause after a Live quota/rate-limit error (default: 60)")
+    return None
 
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        prog="afrispeech-synth",
+        prog="gemini-datagen",
         description="Generate synthetic speech datasets for African languages.",
     )
     parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
@@ -326,6 +348,7 @@ def build_parser() -> argparse.ArgumentParser:
         sub.add_argument("--voice", help="Voice for this dataset (default Zephyr)")
         sub.add_argument("--concurrency", type=int)
         sub.add_argument("--rpm", type=int)
+        _add_live_quota_flags(sub)
         sub.add_argument("--format", help="Comma-separated: parquet,ljspeech")
         sub.add_argument("--repo", help="HuggingFace dataset repo to push to")
         return sub
@@ -362,6 +385,7 @@ def build_parser() -> argparse.ArgumentParser:
     text_parser.add_argument("--backend", choices=tts_registry.available(), help="Backend: gemini or gemini-live")
     text_parser.add_argument("--model", help="Model name (e.g. gemini-3.8-live, gemini-3.1-flash-live-preview)")
     text_parser.add_argument("--voice", help="Voice for Live session (default: Zephyr)")
+    _add_live_quota_flags(text_parser)
     text_parser.set_defaults(func=cmd_text)
 
     transcribe_parser = subparsers.add_parser(
@@ -376,6 +400,7 @@ def build_parser() -> argparse.ArgumentParser:
     transcribe_parser.add_argument("--stream", action="store_true", help="Print interim transcript updates in real-time")
     transcribe_parser.add_argument("--config", help="Optional YAML config")
     transcribe_parser.add_argument("--backend", choices=tts_registry.available(), help=argparse.SUPPRESS)
+    _add_live_quota_flags(transcribe_parser)
     transcribe_parser.set_defaults(func=cmd_transcribe)
 
     init_parser = subparsers.add_parser("init", help="Write a starter config for a language")

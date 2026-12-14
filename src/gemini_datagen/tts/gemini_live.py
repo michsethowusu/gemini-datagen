@@ -31,6 +31,9 @@ import asyncio
 import os
 from typing import Dict, List, Optional, Tuple
 
+from ..live_limits import (DEFAULT_COOLDOWN, DEFAULT_SAFETY, LiveQuotaLimiter,
+                           estimate_output_audio_tokens, estimate_text_tokens,
+                           quota_for)
 from .base import (Clip, RetryableTTSError, TTSBackend, TTSError, pcm_to_wav,
                    wav_sample_rate)
 
@@ -84,7 +87,7 @@ class GeminiLiveTTS(TTSBackend):
         except ImportError as exc:      # pragma: no cover
             raise TTSError(
                 "The Gemini Live backend needs the google-genai SDK:\n"
-                "    pip install 'afrispeech-synth[gemini]'"
+                "    pip install 'gemini-datagen[gemini]'"
             ) from exc
         self._types = types
 
@@ -117,6 +120,11 @@ class GeminiLiveTTS(TTSBackend):
                   f"been probed on ({', '.join(names())}). It may work; it has not "
                   f"been checked on African languages.", flush=True)
         self._model_label = MODELS[config.model].label if config.model in MODELS else config.model
+        self._quota = LiveQuotaLimiter(
+            quota_for(config.model, strict=getattr(config, "live_quota_strict", False)),
+            safety=getattr(config, "live_quota_safety", DEFAULT_SAFETY),
+            cooldown=getattr(config, "live_quota_cooldown", DEFAULT_COOLDOWN),
+        )
         self._idle: Dict[str, List[_Session]] = {}
         self._open: List[_Session] = []
         self._lock = asyncio.Lock()
@@ -191,8 +199,8 @@ class GeminiLiveTTS(TTSBackend):
         async with self._lock:
             self._idle.setdefault(entry.voice, []).append(entry)
 
-    @staticmethod
-    def _wrap(exc: Exception) -> TTSError:
+    def _wrap(self, exc: Exception) -> TTSError:
+        self._quota.note_error(exc)
         message = str(exc).lower()
         if any(marker in message for marker in RETRYABLE_MARKERS):
             return RetryableTTSError(str(exc))
@@ -224,6 +232,12 @@ class GeminiLiveTTS(TTSBackend):
         return bytes(pcm), "".join(spoken).strip(), mime
 
     async def synth(self, text: str, voice: str) -> Clip:
+        instruction = getattr(self.config, "system_instruction", "") or ""
+        await self._quota.acquire(
+            requests=1,
+            tokens=estimate_text_tokens(instruction) + estimate_text_tokens(text),
+            audio_tokens=estimate_output_audio_tokens(text),
+        )
         entry = await self._acquire(voice)
         try:
             pcm, spoken, mime = await self._turn(entry.session, text)
@@ -247,6 +261,12 @@ class GeminiLiveTTS(TTSBackend):
         return Clip(audio=wav, mime_type="audio/wav", sample_rate=rate, voice=voice, text=spoken)
 
     async def generate_text(self, prompt: str, voice: Optional[str] = None) -> str:
+        instruction = getattr(self.config, "system_instruction", "") or ""
+        await self._quota.acquire(
+            requests=1,
+            tokens=estimate_text_tokens(instruction) + estimate_text_tokens(prompt),
+            audio_tokens=estimate_output_audio_tokens(prompt),
+        )
         entry = await self._acquire(voice or self.config.voice)
         try:
             _, spoken, _ = await self._turn(entry.session, prompt)

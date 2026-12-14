@@ -7,14 +7,14 @@ import os
 import sys
 import time
 
-sys.path.insert(0, "/mnt/volume_d2wey28/projects/afrispeech-synth/src")
+sys.path.insert(0, "/mnt/volume_d2wey28/projects/gemini-datagen/src")
 
-from afrispeech_synth.env import load as load_env
-from afrispeech_synth.transcribe import read_audio_pcm
+from gemini_datagen.env import load as load_env
+from gemini_datagen.transcribe import read_audio_pcm
 from google import genai
 from google.genai import types
 
-load_env("/mnt/volume_d2wey28/projects/afrispeech-synth/.env")
+load_env("/mnt/volume_d2wey28/projects/gemini-datagen/.env")
 
 AUDIO_DIR = "/mnt/volume_d2wey28/projects/liberian-english-speech/afrispeech_selector_audio"
 OUT_DIR = "/mnt/volume_d2wey28/projects/liberian-english-speech/afrispeech_selector_transcripts"

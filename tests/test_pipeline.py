@@ -4,13 +4,13 @@ import os
 import pytest
 
 import mock_backend  # noqa: F401  (registers the "mock" backend)
-from afrispeech_synth import RunConfig, from_dict, resolve
-from afrispeech_synth.lang import Language
-from afrispeech_synth.normalise import Normaliser
-from afrispeech_synth.select import run as select_run, word_units
-from afrispeech_synth.sources import _parse, clean, collect, split_sentences
-from afrispeech_synth.tts.base import pcm_to_wav, wav_sample_rate
-from afrispeech_synth import pipeline
+from gemini_datagen import RunConfig, from_dict, resolve
+from gemini_datagen.lang import Language
+from gemini_datagen.normalise import Normaliser
+from gemini_datagen.select import run as select_run, word_units
+from gemini_datagen.sources import _parse, clean, collect, split_sentences
+from gemini_datagen.tts.base import pcm_to_wav, wav_sample_rate
+from gemini_datagen import pipeline
 
 SENTENCES = [
     "Akwaaba mo nyinaa wo Ghana ha",
@@ -98,7 +98,7 @@ def test_normalise_none_is_passthrough():
 
 
 def test_missing_g2p_table_is_a_clear_error():
-    from afrispeech_synth.lang import LanguageNotSupported
+    from gemini_datagen.lang import LanguageNotSupported
     with pytest.raises(LanguageNotSupported):
         Normaliser(Language(token="x", code="xxx", name="X"), "grapheme")
 
@@ -210,7 +210,7 @@ def test_macrolanguage_falls_back_to_a_member():
 # --------------------------------------------------------------- coverage & voices
 
 def test_voice_spread_is_even_and_uses_every_voice():
-    from afrispeech_synth import voices
+    from gemini_datagen import voices
 
     assignment = voices.spread([f"l{i:03d}" for i in range(215)])
     counts = voices.distribution(assignment)
@@ -219,12 +219,12 @@ def test_voice_spread_is_even_and_uses_every_voice():
 
 
 def test_unknown_voice_is_caught():
-    from afrispeech_synth import voices
+    from gemini_datagen import voices
     assert voices.unknown(["Zephyr", "Nope"]) == ["Nope"]
 
 
 def test_coverage_reports_three_tiers():
-    from afrispeech_synth import coverage
+    from gemini_datagen import coverage
 
     catalogue = coverage.load()
     counts = catalogue.counts()
@@ -239,7 +239,7 @@ def test_coverage_reports_three_tiers():
 
 
 def test_coverage_status_labels():
-    from afrispeech_synth.coverage import Entry
+    from gemini_datagen.coverage import Entry
 
     assert Entry("x", "X", has_g2p=True, has_text=True).status == "ready"
     assert Entry("x", "X", has_g2p=True).status == "bring text"
@@ -249,7 +249,7 @@ def test_coverage_status_labels():
 # --------------------------------------------------------------- samples gallery
 
 def _sample(code, name, voice, region="West Africa", text=None):
-    from afrispeech_synth.samples import Sample
+    from gemini_datagen.samples import Sample
     text = text or "Akwaaba mo nyinaa wo ha"
     return Sample(code=code, name=name, family="Atlantic-Congo", region=region,
                   voice=voice, text=text, normalised_text=text.lower(),
@@ -257,7 +257,7 @@ def _sample(code, name, voice, region="West Africa", text=None):
 
 
 def test_sample_sentence_pick_respects_length_window():
-    from afrispeech_synth.samples import SAMPLE_MAX_CHARS, SAMPLE_MIN_CHARS, _pick_sentence
+    from gemini_datagen.samples import SAMPLE_MAX_CHARS, SAMPLE_MIN_CHARS, _pick_sentence
 
     short, good, long = "too short", "x" * (SAMPLE_MIN_CHARS + 5), "y" * (SAMPLE_MAX_CHARS + 50)
     assert _pick_sentence([short, long, good]) == good
@@ -272,7 +272,7 @@ def test_card_opens_on_the_voice_it_shows_text_for():
     listed first. Where those differed the page opened showing one clip's
     sentence beside another clip's audio.
     """
-    from afrispeech_synth import space
+    from gemini_datagen import space
 
     # Manifest order deliberately unsorted: Zephyr first, Achird second.
     samples = [_sample("twi", "Twi", "Zephyr", text="zephyr sentence"),
@@ -284,7 +284,7 @@ def test_card_opens_on_the_voice_it_shows_text_for():
 
 
 def test_gallery_page_renders_every_sample():
-    from afrispeech_synth import space
+    from gemini_datagen import space
 
     samples = [_sample("twi", "Twi", "Zephyr"),
                _sample("yor", "Yoruba", "Puck"),
@@ -307,7 +307,7 @@ def test_gallery_page_renders_every_sample():
 
 
 def test_gallery_escapes_text():
-    from afrispeech_synth import space
+    from gemini_datagen import space
 
     sample = _sample("twi", "Twi & <b>friends</b>", "Zephyr")
     sample.text = '<script>alert("x")</script>'
@@ -317,7 +317,7 @@ def test_gallery_escapes_text():
 
 
 def test_gallery_build_writes_space_files(tmp_path):
-    from afrispeech_synth import space
+    from gemini_datagen import space
 
     space.build([_sample("twi", "Twi", "Zephyr")], str(tmp_path))
     readme = (tmp_path / "README.md").read_text(encoding="utf-8")
@@ -327,7 +327,7 @@ def test_gallery_build_writes_space_files(tmp_path):
 
 
 def test_env_file_does_not_override_real_environment(tmp_path, monkeypatch):
-    from afrispeech_synth.env import load
+    from gemini_datagen.env import load
 
     (tmp_path / ".env").write_text('export GEMINI_API_KEY="from-file"\nOTHER=x\n',
                                    encoding="utf-8")
@@ -354,19 +354,19 @@ def test_universal_coverage_units_stay_language_units():
 
 
 def test_universal_is_the_default_mode():
-    from afrispeech_synth import RunConfig
+    from gemini_datagen import RunConfig
     assert RunConfig().normalise == "universal"
 
 
 def test_every_non_default_mode_carries_a_warning():
-    from afrispeech_synth.normalise import MODES, MODE_WARNINGS
+    from gemini_datagen.normalise import MODES, MODE_WARNINGS
     assert set(MODE_WARNINGS) == set(MODES) - {"universal"}
 
 
 # --------------------------------------------------------------- punctuation
 
 def test_only_phrasing_punctuation_survives():
-    from afrispeech_synth.normalise import strip_punctuation
+    from gemini_datagen.normalise import strip_punctuation
 
     assert strip_punctuation("Hello, world! Is it ok? Yes.") == "Hello, world! Is it ok? Yes."
     assert strip_punctuation("a 'b' c") == "a b c"
@@ -378,7 +378,7 @@ def test_only_phrasing_punctuation_survives():
 
 
 def test_stripping_leaves_no_stray_spaces():
-    from afrispeech_synth.normalise import strip_punctuation
+    from gemini_datagen.normalise import strip_punctuation
     assert strip_punctuation("word ' , next") == "word, next"
 
 
@@ -399,7 +399,7 @@ def test_ipa_modifier_letters_are_not_punctuation():
 
 def test_invisible_characters_are_removed():
     """Zero-width spaces sit inside words and pass every visible check."""
-    from afrispeech_synth.normalise import strip_punctuation
+    from gemini_datagen.normalise import strip_punctuation
 
     assert strip_punctuation("nebe\u200brechi") == "neberechi"
     assert strip_punctuation("a\u200db\ufeffc") == "abc"

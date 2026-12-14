@@ -2,7 +2,7 @@
 # africa-corpus-builder, and phoneme cover keeps the API bill small.
 #
 #   export GEMINI_API_KEY=...
-#   afrispeech-synth run examples/yoruba.yaml
+#   gemini-datagen run examples/yoruba.yaml
 
 language: Yoruba
 
@@ -24,7 +24,7 @@ select:
 tts:
   backend: gemini
   model: gemini-3.1-flash-tts-preview
-  # One voice per dataset. `afrispeech-synth voices` lists the rest.
+  # One voice per dataset. `gemini-datagen voices` lists the rest.
   voice: Zephyr
   context: speak in Yoruba accent
   concurrency: 10

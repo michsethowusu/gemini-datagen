@@ -37,7 +37,7 @@ configs:
 # {title}
 
 Synthetic speech for **{lang_name}** ({lang_code}), generated with
-[`afrispeech-synth`](https://github.com/AfriSpeech/afrispeech-synth).
+[`gemini-datagen`](https://github.com/michsethowusu/gemini-datagen).
 
 {counts}
 
@@ -95,8 +95,8 @@ Audio was generated with **{tts_model}** (backend `{tts_backend}`), voice
 ## Reproducing it
 
 ```bash
-pip install afrispeech-synth
-afrispeech-synth run config.yaml
+pip install gemini-datagen
+gemini-datagen run config.yaml
 ```
 
 ```yaml
@@ -118,7 +118,7 @@ terms above. Source text keeps the licence of its own corpus, linked above.
 
 ---
 
-Built with [afrispeech-synth](https://github.com/AfriSpeech/afrispeech-synth) ·
+Built with [gemini-datagen](https://github.com/michsethowusu/gemini-datagen) ·
 [africa-g2p](https://github.com/AfriSpeech/africa-g2p) ·
 [africa-corpus-builder](https://github.com/AfriSpeech/africa-corpus-builder) ·
 [afriso](https://github.com/AfriSpeech/afriso) — generated {date}.

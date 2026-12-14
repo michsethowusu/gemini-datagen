@@ -3,7 +3,7 @@ requires = ["hatchling"]
 build-backend = "hatchling.build"
 
 [project]
-name = "afrispeech-synth"
+name = "gemini-datagen"
 version = "0.1.0"
 description = "Build synthetic speech datasets for African languages with Google Gemini TTS: corpus text, phoneme-coverage sentence selection, africa-g2p orthography normalisation, and a training-ready HuggingFace dataset."
 readme = "README.md"
@@ -33,14 +33,14 @@ hf = ["datasets>=2.14"]
 dev = ["pytest>=7.0"]
 
 [project.scripts]
-afrispeech-synth = "afrispeech_synth.cli:main"
+gemini-datagen = "gemini_datagen.cli:main"
 
 [project.urls]
-Homepage = "https://github.com/AfriSpeech/afrispeech-synth"
-Issues = "https://github.com/AfriSpeech/afrispeech-synth/issues"
+Homepage = "https://github.com/michsethowusu/gemini-datagen"
+Issues = "https://github.com/michsethowusu/gemini-datagen/issues"
 
 [tool.hatch.build.targets.wheel]
-packages = ["src/afrispeech_synth"]
+packages = ["src/gemini_datagen"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

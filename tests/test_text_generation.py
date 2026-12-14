@@ -1,10 +1,10 @@
-"""Tests for text generation and transcription capture in afrispeech-synth."""
+"""Tests for text generation and transcription capture in gemini-datagen."""
 import pytest
 
-from afrispeech_synth import generate_text, generate_text_async, resolve
-from afrispeech_synth.config import RunConfig, TTSConfig
-from afrispeech_synth.synth import Utterance, synthesise
-from afrispeech_synth.tts.base import Clip, TTSBackend
+from gemini_datagen import generate_text, generate_text_async, resolve
+from gemini_datagen.config import RunConfig, TTSConfig
+from gemini_datagen.synth import Utterance, synthesise
+from gemini_datagen.tts.base import Clip, TTSBackend
 
 # Ensure mock backend is registered
 import mock_backend  # noqa: F401
@@ -42,7 +42,7 @@ def test_synth_records_spoken_transcript_in_metadata(tmp_path):
 
 
 def test_cli_text_command(capsys):
-    from afrispeech_synth.cli import main
+    from gemini_datagen.cli import main
 
     ret = main(["text", "Say hi", "--backend", "mock"])
     assert ret == 0

@@ -44,7 +44,7 @@ configs:
 
 **Synthetic speech. No human speaker was recorded for any clip in this dataset.**
 
-Generated with [afrispeech-synth](https://github.com/AfriSpeech/afrispeech-synth): text from
+Generated with [gemini-datagen](https://github.com/michsethowusu/gemini-datagen): text from
 [africa-corpus](https://huggingface.co/datasets/AfriSpeech/africa-corpus), normalised to a
 universal orthography with [africa-g2p](https://github.com/AfriSpeech/africa-g2p), spoken by
 Google Gemini's Live API.

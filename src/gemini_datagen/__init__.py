@@ -1,6 +1,6 @@
-"""afrispeech-synth — synthetic speech datasets for African languages.
+"""gemini-datagen — synthetic speech datasets for African languages.
 
-    from afrispeech_synth import RunConfig, run
+    from gemini_datagen import RunConfig, run
 
     config = RunConfig(language="twi", sources=["corpus:twi"])
     config.select.max_sentences = 500
@@ -8,6 +8,13 @@
 """
 from .config import RunConfig, SelectConfig, TTSConfig, PackageConfig, load, from_dict
 from .lang import Language, LanguageNotSupported, resolve
+from .live_limits import (LiveQuota, LiveQuotaError, LiveQuotaLimiter,
+                          quota_for, validate_live_request)
+from .live_text import (JsonRecipe, LiveTextConfig, LiveTextRunner,
+                        TextRunSummary, article_recipe, question_recipe,
+                        search_query_recipe, translation_recipe,
+                        twi_commentary_recipe, item_recipe, item_rows,
+                        make_item_prompt, twi_to_english_recipe)
 from .normalise import Normaliser
 from .pipeline import run, stage_sources, stage_select, stage_synthesise, stage_package
 from .select import Selection
@@ -21,6 +28,11 @@ __all__ = [
     "load", "from_dict", "run",
     "stage_sources", "stage_select", "stage_synthesise", "stage_package",
     "Language", "LanguageNotSupported", "resolve", "Normaliser", "Selection",
+    "LiveQuota", "LiveQuotaError", "LiveQuotaLimiter", "quota_for", "validate_live_request",
+    "JsonRecipe", "LiveTextConfig", "LiveTextRunner", "TextRunSummary",
+    "article_recipe", "twi_commentary_recipe", "translation_recipe",
+    "search_query_recipe", "question_recipe",
+    "item_recipe", "item_rows", "make_item_prompt", "twi_to_english_recipe",
     "generate_text", "generate_text_async",
     "transcribe_audio", "transcribe_audio_async", "resolve_transcribe_language_codes",
     "__version__",

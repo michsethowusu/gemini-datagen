@@ -1,8 +1,8 @@
-# afrispeech-synth
+# gemini-datagen
 
-**Turn [Google Gemini](https://ai.google.dev/gemini-api/docs) into a speech-dataset factory
-for any African language — from raw text to a training-ready HuggingFace dataset, with one
-command.**
+**Turn [Google Gemini](https://ai.google.dev/gemini-api/docs) into a data-generation toolkit
+for African languages — speech datasets, articles, Twi commentaries, and other Gemini Live
+text jobs, with quota-aware batching built in.**
 
 Most African languages have no recorded speech corpus. Gemini can speak many of them well
 enough to bootstrap one, but a usable dataset is not just API calls: you need text in the
@@ -11,13 +11,13 @@ correctly, and output packaged so a trainer can consume it. This does all four a
 through either the **TTS** models or the **Live** API's native-audio models.
 
 ```bash
-pip install "afrispeech-synth[gemini]"
+pip install "gemini-datagen[gemini]"
 export GEMINI_API_KEY=...        # https://aistudio.google.com/apikey
 
-afrispeech-synth run examples/twi.yaml
+gemini-datagen run examples/twi.yaml
 ```
 
-**[Hear what it produces](https://huggingface.co/spaces/AfriSpeech/afrispeech-synth-demo)** —
+**[Hear what it produces](https://huggingface.co/spaces/michsethowusu/gemini-datagen-demo)** —
 one sample per language, 562 languages, a different voice each.
 
 ## What's around Gemini
@@ -62,14 +62,14 @@ cannot yet write in universal; those are excluded rather than counted and left t
 time. Readiness now asks whether the language really converts, so the number tracks africa-g2p as tables land instead of lagging a release behind.
 
 ```bash
-afrispeech-synth run --lang Zulu --source corpus:zul --out out/zul
+gemini-datagen run --lang Zulu --source corpus:zul --out out/zul
 ```
 
 **If your language has no corpus text, it still works — supply your own:**
 
 ```bash
-afrispeech-synth run --lang Afar --source file:my_afar_sentences.txt --out out/aar
-afrispeech-synth run --lang Afar --source hf:my-org/my-dataset#text  --out out/aar
+gemini-datagen run --lang Afar --source file:my_afar_sentences.txt --out out/aar
+gemini-datagen run --lang Afar --source hf:my-org/my-dataset#text  --out out/aar
 ```
 
 Any source works for any language, and you can mix them. If there's no G2P table either, add
@@ -79,8 +79,8 @@ unchanged.
 Check where yours stands:
 
 ```bash
-afrispeech-synth langs --search zulu     # zul  Zulu  ready  Atlantic-Congo
-afrispeech-synth langs --ready           # the 562 that need nothing from you
+gemini-datagen langs --search zulu     # zul  Zulu  ready  Atlantic-Congo
+gemini-datagen langs --ready           # the 562 that need nothing from you
 ```
 
 Languages are matched by exact code only. Matching by name would add ~73 more, but it pairs
@@ -142,22 +142,22 @@ afr        eng die aarde khemaak  ✗     en die aarde gemaak   ✓
 
 Universal is what the Ghana Twi dataset was built with and is the default, but it rewrites more
 than it should in some languages. `--dry-run` prints the selection without spending any API
-calls; `afrispeech-synth card config.yaml` shows the transform that will be recorded:
+calls; `gemini-datagen card config.yaml` shows the transform that will be recorded:
 
 ```bash
-afrispeech-synth run --lang yor --source corpus:yor --normalise grapheme --dry-run
+gemini-datagen run --lang yor --source corpus:yor --normalise grapheme --dry-run
 ```
 
 **4 · Synthesise.** Google Gemini TTS speaks the normalised transcript, in any of its
 **30 voices**:
 
 ```bash
-afrispeech-synth voices            # Zephyr Bright, Kore Firm, Sulafat Warm, …
+gemini-datagen voices            # Zephyr Bright, Kore Firm, Sulafat Warm, …
 --voice Zephyr                        # the dataset's speaker (default)
 --voice Sulafat                       # pick another after hearing it in the gallery
 ```
 
-A dataset is **one voice**. `afrispeech-synth voices` lists all 30, and the
+A dataset is **one voice**. `gemini-datagen voices` lists all 30, and the
 [samples gallery](#samples-gallery) lets you hear each one before you commit a run to it.
 
 **Two Gemini backends.** `gemini` is the TTS line; `gemini-live` drives the Live API's
@@ -176,7 +176,7 @@ reading it. The backend pins them to reading with a system instruction (`tts.sys
 holds a pool of websocket sessions rather than reconnecting per clip, and retires each session
 every `tts.session_turns` utterances so earlier sentences do not bleed into later reads.
 
-Three Live models generate speech, and `afrispeech-synth models` lists them with what a
+Three Live models generate speech, and `gemini-datagen models` lists them with what a
 probe actually found — one sentence in each of Twi, Ewe, Dagbani, Ga and Hausa, scored
 against what the model said it spoke:
 
@@ -202,6 +202,29 @@ by voice so sessions are reused. Before this, rotating through many voices left 
 session per voice open, and every connect past the project's session limit failed with
 `1011 … exceeded your current quota` even though the key's token and request quotas were
 barely touched. If you see that error with tokens to spare, lower `tts.concurrency`.
+
+**Per-minute quotas are enforced too.** Daily Live requests are unlimited on the quota pages,
+but each model has a per-minute ceiling. The library keeps rolling 60-second windows for
+requests, text tokens and audio tokens, estimates each turn before it opens a session, and
+waits instead of sending a request that would cross a ceiling. A `429`/`1011` quota error also
+puts the limiter into a cooldown so retries stop hammering a full window. The counters are
+per process and per key; several processes sharing one key still need their own coordination,
+so keep one process per key as below.
+
+| Live model | Requests/min | Tokens/min | Audio tokens/min |
+|---|---:|---:|---:|
+| `gemini-3.1-flash-live-preview` | unlimited | 65,000 | unlimited |
+| `gemini-3.5-live-translate-preview` | 20,000 | unlimited | unlimited |
+| `gemini-3.5-transcribe-live` | unlimited | 20,000 | unlimited |
+| `gemini-3.8-live` | unlimited | 65,000 | unlimited |
+
+`tts.live_quota_safety` defaults to `0.9`, so the effective ceiling is 90% of the published
+limit. `tts.live_quota_cooldown` defaults to 60 seconds. Set `tts.live_quota_strict: true` to
+fail fast on an uncatalogued Live model; otherwise the request runs without a synthetic
+ceiling. The same settings apply to `synth`, `text` and `transcribe`, and each command accepts
+`--live-quota-strict`, `--live-quota-safety` and `--live-quota-cooldown`.
+
+`gemini-datagen models` prints the enforced quota table.
 
 What worked on free-tier keys (Nov 2026, ten Ghanaian languages):
 
@@ -247,9 +270,9 @@ generated from the run config.
 ## Install
 
 ```bash
-pip install afrispeech-synth            # core
-pip install "afrispeech-synth[gemini]"  # + the Gemini TTS backend
-pip install "afrispeech-synth[hf]"      # + hf: text sources (pulls datasets)
+pip install gemini-datagen            # core
+pip install "gemini-datagen[gemini]"  # + the Gemini TTS backend
+pip install "gemini-datagen[hf]"      # + hf: text sources (pulls datasets)
 ```
 
 `afriso` and `africa-corpus-builder` are not on PyPI yet:
@@ -271,15 +294,15 @@ africa-corpus-builder every source except `corpus:` still works.
 ### Start from nothing
 
 ```bash
-afrispeech-synth init Yoruba          # writes yor.yaml
-afrispeech-synth run yor.yaml --dry-run   # select sentences, call no API
-afrispeech-synth run yor.yaml
+gemini-datagen init Yoruba          # writes yor.yaml
+gemini-datagen run yor.yaml --dry-run   # select sentences, call no API
+gemini-datagen run yor.yaml
 ```
 
 ### Or stay on the command line
 
 ```bash
-afrispeech-synth run \
+gemini-datagen run \
   --lang Twi \
   --source corpus:twi \
   --cover phoneme \
@@ -291,19 +314,19 @@ afrispeech-synth run \
 
 ### Samples gallery
 
-**[Hear it: AfriSpeech/afrispeech-synth-demo](https://huggingface.co/spaces/AfriSpeech/afrispeech-synth-demo)**
+**[Hear it: michsethowusu/gemini-datagen-demo](https://huggingface.co/spaces/michsethowusu/gemini-datagen-demo)**
 — every language, in every voice. The page is built from this repo, so it has no repo of
 its own:
 
 ```bash
-afrispeech-synth samples --limit 20          # generate clips into space/
-afrispeech-synth space                       # build space/index.html, preview locally
-afrispeech-synth space --repo org/my-samples # publish it
+gemini-datagen samples --limit 20          # generate clips into space/
+gemini-datagen space                       # build space/index.html, preview locally
+gemini-datagen space --repo org/my-samples # publish it
 
 # Full voice matrix: clips in a dataset, the Space just streams them
-afrispeech-synth samples --all-voices
-afrispeech-synth space \
-  --repo AfriSpeech/afrispeech-synth-demo \
+gemini-datagen samples --all-voices
+gemini-datagen space \
+  --repo michsethowusu/gemini-datagen-demo \
   --audio-repo AfriSpeech/synthetic-voice-samples-africa
 ```
 
@@ -324,9 +347,9 @@ same languages (~6,500 for the full set, a few hundred MB), so it is worth a `--
 first. Clips are published as generated — 24 kHz mono WAV. `--compress` re-encodes them to 64k MP3, which is only worth it when the audio ships inside the Space rather than in a dataset.
 
 ```bash
-afrispeech-synth samples --all-voices --limit 3   # 3 languages x 30 voices, to preview
-afrispeech-synth samples --all-voices             # the full matrix
-afrispeech-synth samples --all-voices --distinct  # a different sentence per voice
+gemini-datagen samples --all-voices --limit 3   # 3 languages x 30 voices, to preview
+gemini-datagen samples --all-voices             # the full matrix
+gemini-datagen samples --all-voices --distinct  # a different sentence per voice
 ```
 
 ### Text generation
@@ -335,16 +358,16 @@ Generate text directly through Gemini or the Gemini Live API:
 
 ```bash
 # Via CLI
-afrispeech-synth text "Translate this English sentence to Twi: Good morning, how are you?"
-afrispeech-synth text --backend gemini-live --model gemini-3.8-live "Provide 10 search queries for Ghana"
+gemini-datagen text "Translate this English sentence to Twi: Good morning, how are you?"
+gemini-datagen text --backend gemini-live --model gemini-3.8-live "Provide 10 search queries for Ghana"
 
 # Or pipe in via stdin
-echo "List 5 historical landmarks in Accra" | afrispeech-synth text
+echo "List 5 historical landmarks in Accra" | gemini-datagen text
 ```
 
 ```python
 # In Python
-from afrispeech_synth import generate_text
+from gemini_datagen import generate_text
 
 response = generate_text(
     "Provide 10 realistic search queries about Ghana",
@@ -354,17 +377,92 @@ response = generate_text(
 print(response)
 ```
 
+For larger text jobs, use the Live text recipes instead of hand-rolling workers. They keep
+one websocket quota window per key, batch prompts, retry JSON parsing, and call you back with
+validated rows to write wherever you want:
+
+```python
+import os
+
+from gemini_datagen import LiveTextConfig, LiveTextRunner, article_recipe
+
+config = LiveTextConfig(
+    api_keys=[k.strip() for k in os.environ["GEMINI_KEYS"].split(",") if k.strip()],
+    model="gemini-3.8-live",
+    workers_per_key=2,
+)
+items = [{"entity": "Kumasi", "description": "A city in Ghana"}]
+
+async def save(batch, rows, raw):
+    print(batch[0]["entity"], rows)
+
+runner = LiveTextRunner(config)
+summary = await runner.run_batches(items, article_recipe(), on_batch=save)
+```
+
+`twi_commentary_recipe()` uses the same runner for Asante Twi street commentaries. Both
+recipes generate two outputs per API call by default; pass a different count to change the
+batch size.
+
+### Batch-item recipes (any list-in / list-out text job)
+
+The recipes above are shaped for one job each. For anything else — translation,
+transcript correction, classification, summarisation — use the batch-item path, the one
+general contract for Live text generation:
+
+- **items in**: `[{"id": <your stable key>, "text": "..."}, ...]`
+- **prompt**: `instructions` + the JSON item array
+- **reply**: `{"translations": [{"id": <same id>, "<output_key>": "<value>"}, ...]}`,
+  zipped back onto the ids by `item_rows` (missing id or non-string fails the batch and
+  is retried — never silently dropped)
+
+```python
+import os
+
+from gemini_datagen import LiveTextConfig, LiveTextRunner, item_recipe, twi_to_english_recipe
+
+config = LiveTextConfig(
+    api_keys=[k.strip() for k in os.environ["GEMINI_KEYS"].split(",") if k.strip()],
+    model="gemini-3.8-live",          # see live_limits.CATALOG for quotas per model
+    workers_per_key=2,                # Live sessions per key; quota limiter paces the rest
+)
+
+# Twi corpus transcripts -> English (the preset):
+runner = LiveTextRunner(config)
+summary = await runner.run_batches(
+    items, twi_to_english_recipe(batch_size=12), on_batch=save, on_error=log_failures)
+
+# Any other task: describe it and pick the output key:
+recipe = item_recipe(
+    name="simp",
+    instructions="You correct Twi ASR transcripts. Fix spelling and punctuation; "
+                 "keep wording verbatim. Never translate.",
+    batch_size=24,
+    output_key="fixed",
+)
+summary = await runner.run_batches(items, recipe, on_batch=save)
+# rows come back as [{"id": ..., "fixed": ...}] — join onto your ids and write anywhere.
+```
+
+Why not `gemini-3.5-live-translate-preview` for translation? It is the Live
+speech-translation model: it only accepts realtime **audio** input and speaks the
+translation, so text→text jobs must go through a general Live model with the recipe
+above. What the recipe buys you on top of raw Live calls is the same machinery the
+article/query jobs use: per-key rolling-minute quota enforcement (requests, tokens and
+**audio tokens**, with a 0.9 safety margin), websocket-per-worker sessions, JSON-parse
+retries, and id-keyed resume.
+
 ### Audio transcription
 
 Transcribe audio in real-time using the Gemini Live API (`models/gemini-3.5-transcribe-live`) with automatic BCP-47 language hint resolution across African languages:
 
 ```bash
 # Via CLI
-afrispeech-synth transcribe audio.wav --lang twi
-afrispeech-synth transcribe audio.wav --lang yoruba --stream
+gemini-datagen transcribe audio.wav --lang twi
+gemini-datagen transcribe audio.wav --lang yoruba --stream
 
 # In Python
-from afrispeech_synth import transcribe_audio
+from gemini_datagen import transcribe_audio
 
 transcript = transcribe_audio("audio.wav", language="twi")
 print(transcript)
@@ -373,14 +471,14 @@ print(transcript)
 ### One stage at a time
 
 ```bash
-afrispeech-synth select  config.yaml   # source + cover, writes sentences.txt
-afrispeech-synth synth   config.yaml   # synthesise (resumes by default)
-afrispeech-synth package config.yaml   # parquet + manifest + card
-afrispeech-synth push    config.yaml --repo org/name
+gemini-datagen select  config.yaml   # source + cover, writes sentences.txt
+gemini-datagen synth   config.yaml   # synthesise (resumes by default)
+gemini-datagen package config.yaml   # parquet + manifest + card
+gemini-datagen push    config.yaml --repo org/name
 
-afrispeech-synth langs --ready         # languages that need no text from you
-afrispeech-synth langs --search yor    # what one language needs
-afrispeech-synth voices                # the 30 voices you can pick from
+gemini-datagen langs --ready         # languages that need no text from you
+gemini-datagen langs --search yor    # what one language needs
+gemini-datagen voices                # the 30 voices you can pick from
 ```
 
 Interrupted? Run the same command again — finished clips are skipped.
@@ -388,7 +486,7 @@ Interrupted? Run the same command again — finished clips are skipped.
 ### As a library
 
 ```python
-from afrispeech_synth import RunConfig, run
+from gemini_datagen import RunConfig, run
 
 config = RunConfig(language="Twi", sources=["corpus:twi"], out="out/twi")
 config.select.cover = "phoneme"
@@ -401,7 +499,7 @@ run(config)
 Individual stages are importable too:
 
 ```python
-from afrispeech_synth import resolve, Normaliser, stage_sources, stage_select
+from gemini_datagen import resolve, Normaliser, stage_sources, stage_select
 
 language   = resolve("Twi")
 normaliser = Normaliser(language, "grapheme")
@@ -477,8 +575,8 @@ ds[0]["audio"]["array"], ds[0]["text"], ds[0]["normalised_text"]
 A backend is one method. Register it and it becomes available as `tts.backend`:
 
 ```python
-from afrispeech_synth import tts
-from afrispeech_synth.tts.base import Clip, TTSBackend
+from gemini_datagen import tts
+from gemini_datagen.tts.base import Clip, TTSBackend
 
 class MyTTS(TTSBackend):
     name = "mytts"
@@ -507,8 +605,8 @@ generated dataset card says plainly that the audio is model-generated — leave 
 ## Development
 
 ```bash
-git clone https://github.com/AfriSpeech/afrispeech-synth
-cd afrispeech-synth
+git clone https://github.com/michsethowusu/gemini-datagen
+cd gemini-datagen
 python3 -m venv .venv && source .venv/bin/activate
 pip install -e ".[dev]"
 pytest

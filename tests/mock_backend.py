@@ -2,8 +2,8 @@
 import math
 import struct
 
-from afrispeech_synth import tts as tts_registry
-from afrispeech_synth.tts.base import Clip, TTSBackend, pcm_to_wav
+from gemini_datagen import tts as tts_registry
+from gemini_datagen.tts.base import Clip, TTSBackend, pcm_to_wav
 
 
 class MockTTS(TTSBackend):

@@ -9,12 +9,13 @@ import asyncio
 
 import pytest
 
-from afrispeech_synth import resolve
-from afrispeech_synth import tts as tts_registry
-from afrispeech_synth.config import TTSConfig
-from afrispeech_synth.synth import Utterance, synthesise
+from gemini_datagen import resolve
+from gemini_datagen import tts as tts_registry
+from gemini_datagen.config import TTSConfig
+from gemini_datagen.live_limits import LiveQuotaLimiter
+from gemini_datagen.synth import Utterance, synthesise
 
-gemini_live = pytest.importorskip("afrispeech_synth.tts.gemini_live")
+gemini_live = pytest.importorskip("gemini_datagen.tts.gemini_live")
 
 
 class _Counter:
@@ -47,6 +48,7 @@ class FakeLiveTTS(gemini_live.GeminiLiveTTS):
         self.config, self.language = config, language
         self._idle, self._open, self._lock = {}, [], asyncio.Lock()
         self._max_open = max(1, int(config.concurrency or 1))
+        self._quota = LiveQuotaLimiter(None)
         self._model_label = "fake"
         counter = FakeLiveTTS.counter
 

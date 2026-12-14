@@ -11,6 +11,9 @@ from typing import Any, List, Optional
 
 import yaml
 
+from .live_limits import (DEFAULT_AUDIO_TOKENS_PER_SECOND, DEFAULT_COOLDOWN,
+                          DEFAULT_SAFETY)
+
 DEFAULT_PROMPT = """## Sample Context:
 {context}
 
@@ -43,7 +46,7 @@ class TTSConfig:
     backend: str = "gemini"
     model: str = "gemini-3.1-flash-tts-preview"
     # One voice per dataset. A dataset is normally one speaker, so this is a
-    # single name, not a rotation — `afrispeech-synth voices` lists the choices
+    # single name, not a rotation — `gemini-datagen voices` lists the choices
     # and the samples gallery lets you hear them before picking.
     voice: str = "Zephyr"
     # Gallery only: the pool the samples command spreads across languages so a
@@ -73,6 +76,10 @@ class TTSConfig:
     # Must be a Gemini Live model.
     transcribe: bool = False
     transcribe_model: str = "models/gemini-3.5-transcribe-live"
+    live_quota_strict: bool = False
+    live_quota_safety: float = DEFAULT_SAFETY
+    live_quota_cooldown: float = DEFAULT_COOLDOWN
+    audio_tokens_per_second: float = DEFAULT_AUDIO_TOKENS_PER_SECOND
 
 
 @dataclass

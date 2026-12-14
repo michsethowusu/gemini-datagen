@@ -5,15 +5,15 @@ import struct
 import wave
 import pytest
 
-from afrispeech_synth import (
+from gemini_datagen import (
     resolve,
     resolve_transcribe_language_codes,
     transcribe_audio,
     transcribe_audio_async,
 )
-from afrispeech_synth.config import RunConfig, TTSConfig
-from afrispeech_synth.synth import Utterance, synthesise
-from afrispeech_synth.transcribe import (
+from gemini_datagen.config import RunConfig, TTSConfig
+from gemini_datagen.synth import Utterance, synthesise
+from gemini_datagen.transcribe import (
     DEFAULT_TRANSCRIBE_MODEL,
     is_live_model,
     read_audio_pcm,
@@ -123,7 +123,7 @@ async def test_transcribe_audio_async_mock(tmp_path):
 
 
 def test_cli_transcribe_command(capsys, tmp_path):
-    from afrispeech_synth.cli import main
+    from gemini_datagen.cli import main
 
     audio_path = tmp_path / "test.wav"
     audio_path.write_bytes(_generate_test_wav())

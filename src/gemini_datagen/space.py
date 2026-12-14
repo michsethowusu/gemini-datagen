@@ -49,7 +49,7 @@ tags:
 
 **Synthetic speech. No human speaker was recorded for any clip here.**
 
-Every clip was generated with [afrispeech-synth](https://github.com/AfriSpeech/afrispeech-synth)
+Every clip was generated with [gemini-datagen](https://github.com/michsethowusu/gemini-datagen)
 from Google Gemini, reading text from
 [africa-corpus](https://huggingface.co/datasets/AfriSpeech/africa-corpus).
 
@@ -96,7 +96,7 @@ tags:
 
 **Synthetic speech — model-generated, not recorded.** No human speaker was recorded for any
 clip here. Generated with
-[afrispeech-synth](https://github.com/AfriSpeech/afrispeech-synth).
+[gemini-datagen](https://github.com/michsethowusu/gemini-datagen).
 
 Voices come from Google Gemini's 30-voice catalogue — either one per language, or every
 voice for every language when the gallery was built with `--all-voices`. Audio is
@@ -346,7 +346,7 @@ def render(samples: Sequence[Sample], title: str = DEFAULT_TITLE,
 <header>
   <h1>{html.escape(title)}</h1>
   <p class="lede">One synthetic speech sample per African language, built with
-    <a href="https://github.com/AfriSpeech/afrispeech-synth">afrispeech-synth</a>.
+    <a href="https://github.com/michsethowusu/gemini-datagen">gemini-datagen</a>.
     {lede_voices}</p>
   <ul class="stats">
     <li><b>{len(ordered)}</b><span>languages</span></li>
