@@ -27,21 +27,23 @@ image = (
     .pip_install(
         "fastapi>=0.110",
         "uvicorn>=0.29",
-        "google-genai>=2.0",
+        "google-genai==2.34.0",  # 3.x gets 404 on the Live websocket endpoints
         "pyarrow>=12",
     )
-    .add_local_dir(SRC, "/root/src")
+    .add_local_dir(SRC, "/root/src", copy=True)
     .env({"PYTHONPATH": "/root/src"})
 )
 
 app = modal.App("gemini-datagen-api")
 
 
-@app.function(
+@app.cls(
     image=image,
     secrets=[modal.Secret.from_name("gemini-datagen")],
     timeout=3600,
-    scaledown_window=300,
+    cpu=2.0,            # sessions are I/O-bound; 2 cores give TLS/protobuf headroom
+    memory=2048,
+    scaledown_window=300,   # spins down after 5 idle minutes; cold start is seconds
     max_containers=1,  # the session pool is the capacity; keep it in one place
 )
 @modal.concurrent(max_inputs=128)

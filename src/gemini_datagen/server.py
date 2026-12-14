@@ -45,8 +45,15 @@ Config (env):
     MODEL             default models/gemini-3.1-flash-live-preview
     WORKERS_PER_KEY   default 4 (the measured sweet spot)
     SERVICE_API_KEYS  optional bearer tokens; empty = open
+    SYSTEM_PROMPT     the model's role for this deployment. REQUIRED unless the
+                      caller sends `instructions` per request; with neither set
+                      the service refuses to start (no silent default role).
     REQUEST_TIMEOUT   default 300s per item
     MAX_ITEMS         default 200 items per request
+
+Requests carry `instructions` (the task in plain words, e.g. "translate Twi to
+English"). `SYSTEM_PROMPT` in the .env is the deployment-level default when a
+request omits it.
 """
 
 from __future__ import annotations
@@ -120,6 +127,7 @@ class TextGenService:
         self.queue_wait = float(os.environ.get("QUEUE_WAIT", str(DEFAULT_QUEUE_WAIT)))
         self.max_items = int(os.environ.get("MAX_ITEMS", "200"))
         self.waiting = 0
+        self.system_prompt = os.environ.get("SYSTEM_PROMPT", "").strip()
         self.tokens = _env_list("SERVICE_API_KEYS")
 
         self.runner = LiveTextRunner(LiveTextConfig(
@@ -136,9 +144,20 @@ class TextGenService:
         self.capacity = Capacity()
         self._rr = 0
 
+    def _instructions(self, instructions: str) -> str:
+        """The role/task for a request: per-call `instructions` win, else the
+        deployment-level SYSTEM_PROMPT; with neither, no request may run."""
+        text = (instructions or "").strip() or self.system_prompt
+        if not text:
+            raise ValueError(
+                "no instructions: send them with the request or set SYSTEM_PROMPT "
+                "in the deployment .env")
+        return text
+
     async def generate(self, instructions: str, items: List[dict],
                        output_key: str = "en",
                        batch_size: int = 1) -> Dict[str, Any]:
+        instructions = self._instructions(instructions)
         if not items:
             return {"results": [], "failed": [], "rows_per_second": 0.0}
         if len(items) > self.max_items:
@@ -215,6 +234,7 @@ class TextGenService:
             "keys": len(self.keys),
             "workers_per_key": self.workers_per_key,
             "slots": self.slots,
+            "role_configured": bool(self.system_prompt),
             "queue_wait_seconds": self.queue_wait,
             "waiting": self.waiting,
             "auth_required": bool(self.tokens),
@@ -237,7 +257,7 @@ try:                            # module scope: FastAPI resolves type hints thro
     from pydantic import BaseModel, Field   # module globals, not function locals
 
     class GenerateRequest(BaseModel):
-        instructions: str = Field(..., description="the task, in plain words")
+        instructions: str = Field("", description="the task; empty = the deployment SYSTEM_PROMPT")
         items: List[Dict[str, str]] = Field(..., description='[{"id","text"} pairs]')
         output_key: str = "en"
         batch_size: int = 1

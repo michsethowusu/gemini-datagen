@@ -6,34 +6,44 @@
     config.select.max_sentences = 500
     run(config)
 """
-from .config import RunConfig, SelectConfig, TTSConfig, PackageConfig, load, from_dict
-from .lang import Language, LanguageNotSupported, resolve
-from .live_limits import (LiveQuota, LiveQuotaError, LiveQuotaLimiter,
-                          quota_for, validate_live_request)
-from .live_text import (JsonRecipe, LiveTextConfig, LiveTextRunner,
-                        TextRunSummary, article_recipe, question_recipe,
-                        search_query_recipe, translation_recipe,
-                        twi_commentary_recipe, item_recipe, item_rows,
-                        make_item_prompt, twi_to_english_recipe)
-from .normalise import Normaliser
-from .pipeline import run, stage_sources, stage_select, stage_synthesise, stage_package
-from .select import Selection
-from .text import generate_text, generate_text_async
-from .transcribe import transcribe_audio, transcribe_audio_async, resolve_transcribe_language_codes
+import importlib
+from typing import Any
 
 __version__ = "0.1.0"
 
-__all__ = [
-    "RunConfig", "SelectConfig", "TTSConfig", "PackageConfig",
-    "load", "from_dict", "run",
-    "stage_sources", "stage_select", "stage_synthesise", "stage_package",
-    "Language", "LanguageNotSupported", "resolve", "Normaliser", "Selection",
-    "LiveQuota", "LiveQuotaError", "LiveQuotaLimiter", "quota_for", "validate_live_request",
-    "JsonRecipe", "LiveTextConfig", "LiveTextRunner", "TextRunSummary",
-    "article_recipe", "twi_commentary_recipe", "translation_recipe",
-    "search_query_recipe", "question_recipe",
-    "item_recipe", "item_rows", "make_item_prompt", "twi_to_english_recipe",
-    "generate_text", "generate_text_async",
-    "transcribe_audio", "transcribe_audio_async", "resolve_transcribe_language_codes",
-    "__version__",
-]
+# Lazy exports (PEP 562): the TTS pipeline pulls torch and friends; text/Live
+# users (and the API server) should not pay for that at import time.
+_EXPORTS = {
+    "RunConfig": ".config", "SelectConfig": ".config", "TTSConfig": ".config",
+    "PackageConfig": ".config", "load": ".config", "from_dict": ".config",
+    "Language": ".lang", "LanguageNotSupported": ".lang", "resolve": ".lang",
+    "LiveQuota": ".live_limits", "LiveQuotaError": ".live_limits",
+    "LiveQuotaLimiter": ".live_limits", "quota_for": ".live_limits",
+    "validate_live_request": ".live_limits",
+    "JsonRecipe": ".live_text", "LiveTextConfig": ".live_text",
+    "LiveTextRunner": ".live_text", "TextRunSummary": ".live_text",
+    "article_recipe": ".live_text", "question_recipe": ".live_text",
+    "search_query_recipe": ".live_text", "translation_recipe": ".live_text",
+    "twi_commentary_recipe": ".live_text", "item_recipe": ".live_text",
+    "item_rows": ".live_text", "make_item_prompt": ".live_text",
+    "twi_to_english_recipe": ".live_text",
+    "Normaliser": ".normalise", "Selection": ".select",
+    "run": ".pipeline", "stage_sources": ".pipeline", "stage_select": ".pipeline",
+    "stage_synthesise": ".pipeline", "stage_package": ".pipeline",
+    "generate_text": ".text", "generate_text_async": ".text",
+    "transcribe_audio": ".transcribe", "transcribe_audio_async": ".transcribe",
+    "resolve_transcribe_language_codes": ".transcribe",
+}
+
+__all__ = list(_EXPORTS) + ["__version__"]
+
+
+def __getattr__(name: str) -> Any:
+    module = _EXPORTS.get(name)
+    if module is None:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    return getattr(importlib.import_module(module, __name__), name)
+
+
+def __dir__() -> list[str]:
+    return sorted(set(globals()) | set(_EXPORTS))
