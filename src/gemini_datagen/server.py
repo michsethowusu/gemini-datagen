@@ -13,6 +13,10 @@ correction, classification...) is the same call with a different `instructions`.
 
 Why it is shaped this way
 -------------------------
+* **Queues, then sheds.** Items wait FIFO on the slot semaphore for up to
+  `QUEUE_WAIT` seconds (default 30); past that the whole request returns
+  `503 Server busy` with a `Retry-After` estimate, so callers back off instead
+  of piling onto a saturated pool.
 * **Capacity-gated.** The Live API's throughput is sessions × keys (measured:
   ~17 rows/s with 11 keys × 4 workers on `gemini-3.1-flash-live-preview`). The
   server holds one opener semaphore of exactly `len(keys) × workers_per_key`
@@ -51,6 +55,15 @@ from .live_text import (LiveTextConfig, LiveTextRunner, item_recipe,
                         parse_json_response)
 
 CAPACITY_MARGIN = 0.8   # serve at 80% of the measured session ceiling
+DEFAULT_QUEUE_WAIT = 30.0  # seconds a request may wait for a slot before 503
+
+
+class ServerBusy(Exception):
+    """Raised when no slot freed within `queue_wait`; carries the retry estimate."""
+
+    def __init__(self, retry_after: float, slots: int, wait: float):
+        self.retry_after = max(1.0, round(retry_after))
+        super().__init__(f"server busy: all {slots} slots occupied for >{wait:.0f}s")
 
 
 def _env_list(name: str) -> List[str]:
@@ -90,7 +103,9 @@ class TextGenService:
         self.model = os.environ.get("MODEL", "models/gemini-3.1-flash-live-preview")
         self.workers_per_key = int(os.environ.get("WORKERS_PER_KEY", "4"))
         self.request_timeout = float(os.environ.get("REQUEST_TIMEOUT", "300"))
+        self.queue_wait = float(os.environ.get("QUEUE_WAIT", str(DEFAULT_QUEUE_WAIT)))
         self.max_items = int(os.environ.get("MAX_ITEMS", "200"))
+        self.waiting = 0
         self.tokens = _env_list("SERVICE_API_KEYS")
 
         self.runner = LiveTextRunner(LiveTextConfig(
@@ -129,17 +144,46 @@ class TextGenService:
                                                                  "text": it["text"]}])
             return rows[0]
 
+        # Queueing: items wait FIFO on the slot semaphore for up to `queue_wait`
+        # seconds (one shared deadline, so a burst fails together, not one by
+        # one). Past the deadline the whole request gets ServerBusy and the
+        # still-waiting tasks are cancelled; slots are always released.
+        deadline = time.monotonic() + self.queue_wait
+
+        def retry_after() -> float:
+            rps = max(self.capacity.rows_per_second(), 0.1)
+            return max(2.0, self.waiting / rps)
+
         async def guarded(it: dict) -> dict:
-            async with sem:
+            self.waiting += 1
+            try:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise ServerBusy(retry_after(), self.slots, self.queue_wait)
                 try:
-                    row = await asyncio.wait_for(one(it), self.request_timeout)
-                    self.capacity.tick(1)
-                    return {"ok": True, "row": row}
-                except Exception as exc:  # noqa: BLE001
-                    return {"ok": False, "id": it.get("id"), "error": f"{type(exc).__name__}: {exc}"}
+                    await asyncio.wait_for(sem.acquire(), timeout=remaining)
+                except asyncio.TimeoutError:
+                    raise ServerBusy(retry_after(), self.slots, self.queue_wait) from None
+            finally:
+                self.waiting -= 1
+            try:
+                row = await asyncio.wait_for(one(it), self.request_timeout)
+                self.capacity.tick(1)
+                return {"ok": True, "row": row}
+            except Exception as exc:  # noqa: BLE001
+                return {"ok": False, "id": it.get("id"), "error": f"{type(exc).__name__}: {exc}"}
+            finally:
+                sem.release()
 
         started = time.perf_counter()
-        out = await asyncio.gather(*(guarded(it) for it in items))
+        tasks = [asyncio.create_task(guarded(it)) for it in items]
+        try:
+            out = await asyncio.gather(*tasks)
+        except ServerBusy:
+            for t in tasks:
+                t.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+            raise
         results = [r["row"] for r in out if r["ok"] and "row" in r]
         failed = [{"id": r["id"], "error": r["error"]} for r in out if not r["ok"]]
         wall = max(time.perf_counter() - started, 1e-9)
@@ -157,6 +201,8 @@ class TextGenService:
             "keys": len(self.keys),
             "workers_per_key": self.workers_per_key,
             "slots": self.slots,
+            "queue_wait_seconds": self.queue_wait,
+            "waiting": self.waiting,
             "auth_required": bool(self.tokens),
             "measured_rows_per_second": round(self.capacity.rows_per_second(), 3),
             "last_minute_rows": self.capacity.depth(),
@@ -213,6 +259,9 @@ def create_app():
                                           req.output_key, req.batch_size)
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except ServerBusy as exc:
+            raise HTTPException(status_code=503, detail=str(exc),
+                                headers={"Retry-After": str(exc.retry_after)}) from exc
         except Exception as exc:  # noqa: BLE001
             raise HTTPException(status_code=503, detail=str(exc)) from exc
 
