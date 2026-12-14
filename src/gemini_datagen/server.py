@@ -62,7 +62,10 @@ import asyncio
 import os
 import threading
 import time
+from pathlib import Path
 from typing import Any, Dict, List, Optional
+
+import numpy as np
 
 from .live_text import (LiveTextConfig, LiveTextRunner, item_recipe,
                         parse_json_response)
@@ -228,6 +231,43 @@ class TextGenService:
             "slots": self.slots,
         }
 
+    async def audio_turn(self, wav16: "np.ndarray", instructions: str) -> str:
+        """One user utterance (16 kHz float32 mono) -> the assistant's English reply.
+
+        Opens a Live session carrying the deployment role, streams the audio as
+        realtime input, and harvests the model's own output transcript — the
+        frontend shows text only. Shares the request gate with /v1/generate so
+        audio turns respect the same capacity.
+        """
+        from google.genai import types
+
+        role = self._instructions(instructions)
+        async with self.gate:
+            client = self.runner.clients[self._rr % len(self.runner.clients)]
+            self._rr += 1
+            cfg = types.LiveConnectConfig(
+                response_modalities=[types.Modality.AUDIO],
+                system_instruction=types.Content(parts=[types.Part(text=role)]),
+                output_audio_transcription=types.AudioTranscriptionConfig(),
+            )
+            async with client.aio.live.connect(model=self.model, config=cfg) as session:
+                pcm = (np.clip(wav16, -1.0, 1.0) * 32767.0).astype("<i2").tobytes()
+                chunk = 16000 * 2 // 10  # 100 ms
+                for i in range(0, len(pcm), chunk):
+                    await session.send_realtime_input(audio=types.Blob(
+                        data=pcm[i:i + chunk], mime_type="audio/pcm;rate=16000"))
+                    await asyncio.sleep(0.01)
+                await session.send_realtime_input(audio_stream_end=True)
+                parts: List[str] = []
+                async for msg in session.receive():
+                    sc = msg.server_content
+                    if sc is not None:
+                        if sc.output_transcription is not None and sc.output_transcription.text:
+                            parts.append(sc.output_transcription.text)
+                        if sc.turn_complete:
+                            break
+                return "".join(parts).strip()
+
     def stats(self) -> Dict[str, Any]:
         return {
             "model": self.model,
@@ -266,11 +306,17 @@ except ImportError:             # core-lib use without the server extra
 
 
 def create_app():
-    from fastapi import Depends, FastAPI, HTTPException
+    from fastapi import Depends, FastAPI, File, HTTPException, UploadFile
     from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
     app = FastAPI(title="gemini-datagen text API", version="1.0")
     bearer = HTTPBearer(auto_error=False)
+    # postponed annotations make pydantic resolve route types via module globals;
+    # publish the function-local fastapi names so `audio: UploadFile` resolves
+    import sys
+    _mod = sys.modules[__name__]
+    _mod.UploadFile = UploadFile
+    _mod.File = File
 
     def _auth(creds: Optional[HTTPAuthorizationCredentials] = Depends(bearer)) -> None:
         service = get_service()
@@ -284,6 +330,53 @@ def create_app():
     @app.get("/v1/capacity")
     async def capacity(_: None = Depends(_auth)) -> Dict[str, Any]:
         return get_service().stats()
+
+    @app.post("/v1/wake")
+    async def wake() -> Dict[str, Any]:
+        """Boot signal for scale-to-zero deployments: the client fires this when
+        the user starts recording, so the container (and the session runner) are
+        warm by the time the audio arrives. Open — it only warms, serves no data."""
+        service = get_service()
+        return {"status": "waking", "slots": service.slots,
+                "role_configured": bool(service.system_prompt)}
+
+    @app.post("/v1/audio", dependencies=[Depends(_auth)])
+    async def audio(audio: UploadFile = File(...), instructions: str = "") -> Dict[str, Any]:
+        """Mic audio in (any format ffmpeg reads), assistant English text out."""
+        import shutil
+        import subprocess
+        import tempfile
+
+        service = get_service()
+        with tempfile.TemporaryDirectory() as td:
+            src = Path(td) / "input"
+            with open(src, "wb") as fh:
+                shutil.copyfileobj(audio.file, fh)
+            dst = Path(td) / "16k.wav"
+            proc = await asyncio.create_subprocess_exec(
+                "ffmpeg", "-y", "-loglevel", "error", "-i", str(src),
+                "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", "-f", "wav", str(dst),
+                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+            _, err = await proc.communicate()
+            if proc.returncode != 0:
+                raise HTTPException(status_code=400,
+                                    detail=f"could not decode audio: {err.decode()[-160:]}")
+            import soundfile as sf
+
+            wav, _ = sf.read(dst, dtype="float32")
+            if wav.ndim > 1:
+                wav = wav.mean(1)
+            if wav.size < 1600:  # <0.1 s
+                raise HTTPException(status_code=400, detail="audio too short")
+            try:
+                text = await asyncio.wait_for(
+                    service.audio_turn(wav, instructions), service.request_timeout)
+            except ServerBusy as exc:
+                raise HTTPException(status_code=503, detail=str(exc),
+                                    headers={"Retry-After": str(exc.retry_after)}) from exc
+            except Exception as exc:  # noqa: BLE001
+                raise HTTPException(status_code=503, detail=str(exc)) from exc
+            return {"text": text}
 
     @app.post("/v1/generate", dependencies=[Depends(_auth)])
     async def generate(req: GenerateRequest) -> Dict[str, Any]:

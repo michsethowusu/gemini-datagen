@@ -24,11 +24,15 @@ SRC = Path(__file__).resolve().parent / "src"
 
 image = (
     modal.Image.debian_slim(python_version="3.11")
+    .apt_install("ffmpeg")  # /v1/audio decodes whatever mic format the browser sends
     .pip_install(
         "fastapi>=0.110",
+        "python-multipart",  # UploadFile form parsing for /v1/audio
         "uvicorn>=0.29",
         "google-genai==2.34.0",  # 3.x gets 404 on the Live websocket endpoints
         "pyarrow>=12",
+        "numpy",
+        "soundfile",
     )
     .add_local_dir(SRC, "/root/src", copy=True)
     .env({"PYTHONPATH": "/root/src"})
