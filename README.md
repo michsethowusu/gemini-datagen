@@ -415,6 +415,7 @@ general contract for Live text generation:
 - **reply**: `{"translations": [{"id": <same id>, "<output_key>": "<value>"}, ...]}`,
   zipped back onto the ids by `item_rows` (missing id or non-string fails the batch and
   is retried — never silently dropped)
+- **`batch_size=1` by default** — see the throughput note below
 
 ```python
 import os
@@ -430,19 +431,30 @@ config = LiveTextConfig(
 # Twi corpus transcripts -> English (the preset):
 runner = LiveTextRunner(config)
 summary = await runner.run_batches(
-    items, twi_to_english_recipe(batch_size=12), on_batch=save, on_error=log_failures)
+    items, twi_to_english_recipe(), on_batch=save, on_error=log_failures)
 
 # Any other task: describe it and pick the output key:
 recipe = item_recipe(
     name="simp",
     instructions="You correct Twi ASR transcripts. Fix spelling and punctuation; "
                  "keep wording verbatim. Never translate.",
-    batch_size=24,
     output_key="fixed",
 )
 summary = await runner.run_batches(items, recipe, on_batch=save)
 # rows come back as [{"id": ..., "fixed": ...}] — join onto your ids and write anywhere.
 ```
+
+**Throughput note (measured on an H200 with 11 paid keys):** for many *short* items
+— translating or correcting transcripts — one item per request with pooled sessions beat
+every batched variant, because the reply is spoken audio and a batch only adds speech
+time: batch 12 with a fresh websocket per request ~9 rows/s, batch 1 with pooled
+sessions ~11 rows/s at 2 workers/key and **~19.5 rows/s at 4 workers/key**. Keep
+`session_pool=True` (the runner now pools websockets per key and retires them after
+`session_turns` turns), prefer `workers_per_key=4`, and raise `batch_size` only when
+your items are so short that extra requests cost more than the extra speech. The
+`output_tokens` budget is also load-bearing: a bloated value makes the per-key quota
+limiter reserve audio tokens that are never spoken (16384 strangled throughput to ~3
+requests/min/key; 2048 covers a short reply).
 
 Why not `gemini-3.5-live-translate-preview` for translation? It is the Live
 speech-translation model: it only accepts realtime **audio** input and speaks the

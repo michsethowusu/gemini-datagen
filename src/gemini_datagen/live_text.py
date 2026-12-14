@@ -31,6 +31,8 @@ class LiveTextConfig:
     quota_cooldown: float = DEFAULT_COOLDOWN
     quota_strict: bool = False
     voice: Optional[str] = "Puck"
+    session_pool: bool = True
+    session_turns: int = 50
     context_window_compression: bool = True
     trigger_tokens: int = 104857
     sliding_window_tokens: int = 52428
@@ -93,8 +95,32 @@ def parse_json_response(raw_text: str) -> dict:
     raise ValueError(f"Could not parse valid JSON from text (len={len(raw_text)}): {raw_text[:150]}...")
 
 
+class _SessionEntry:
+    """One open Live websocket plus its turn count (retired after too many)."""
+
+    __slots__ = ("ctx", "session", "turns")
+
+    def __init__(self, ctx, session):
+        self.ctx = ctx
+        self.session = session
+        self.turns = 0
+
+    async def close(self) -> None:
+        try:
+            await self.ctx.__aexit__(None, None, None)
+        except Exception:  # noqa: BLE001
+            pass          # a socket that is already gone is still closed
+
+
 class LiveTextRunner:
-    """Run Gemini Live text jobs across API keys with per-key quota limiting."""
+    """Run Gemini Live text jobs across API keys with per-key quota limiting.
+
+    Websockets are pooled per key (`session_pool`, retired after
+    `session_turns` turns): connecting per request cost ~2x throughput on
+    many-short-item jobs, so the default keeps sessions open across turns,
+    exactly like the TTS backend does. Set `session_pool=False` to go back to
+    one connection per request.
+    """
 
     def __init__(self, config: LiveTextConfig):
         if not config.api_keys:
@@ -127,6 +153,7 @@ class LiveTextRunner:
             asyncio.Semaphore(max(1, int(config.workers_per_key)))
             for _ in config.api_keys
         ]
+        self._pool: List[List[_SessionEntry]] = [[] for _ in config.api_keys]
 
     def _connect_config(self):
         if self.config.connect_config_factory is not None:
@@ -149,6 +176,45 @@ class LiveTextRunner:
             )
         return types.LiveConnectConfig(**kwargs)
 
+    async def _pool_get(self, key_index: int) -> _SessionEntry:
+        """Take a pooled open session for this key, or connect a fresh one."""
+        pool = self._pool[key_index]
+        while pool:
+            entry = pool.pop()
+            if entry.turns < self.config.session_turns:
+                return entry
+            await entry.close()   # retire a long-lived session: Live keeps the
+        ctx = self.clients[key_index].aio.live.connect(          # whole turn history
+            model=self.config.model, config=self._connect_config())
+        return _SessionEntry(ctx, await ctx.__aenter__())
+
+    async def _pool_put(self, key_index: int, entry: _SessionEntry) -> None:
+        if len(self._pool[key_index]) >= max(1, int(self.config.workers_per_key)):
+            await entry.close()
+        else:
+            self._pool[key_index].append(entry)
+
+    async def _turn(self, entry: _SessionEntry, prompt: str) -> str:
+        if self._types is not None:
+            await entry.session.send_client_content(
+                turns=self._types.Content(
+                    role="user", parts=[self._types.Part(text=prompt)]),
+                turn_complete=True,
+            )
+        else:
+            await entry.session.send_client_content(prompt)
+        chunks = []
+        async for message in entry.session.receive():
+            sc = message.server_content
+            if not sc:
+                continue
+            if sc.output_transcription and sc.output_transcription.text:
+                chunks.append(sc.output_transcription.text)
+            if sc.turn_complete:
+                break
+        entry.turns += 1
+        return "".join(chunks).strip()
+
     async def generate_text(self, prompt: str, recipe: JsonRecipe, key_index: int = 0) -> str:
         limiter = self.limiters[key_index]
         output_tokens = max(
@@ -161,26 +227,23 @@ class LiveTextRunner:
             audio_tokens=output_tokens,
         )
         try:
-            async with self.clients[key_index].aio.live.connect(
-                model=self.config.model, config=self._connect_config()) as session:
-                if self._types is not None:
-                    await session.send_client_content(
-                        turns=self._types.Content(
-                            role="user", parts=[self._types.Part(text=prompt)]),
-                        turn_complete=True,
-                    )
+            if not self.config.session_pool:
+                # legacy: a fresh websocket per request
+                ctx = self.clients[key_index].aio.live.connect(
+                    model=self.config.model, config=self._connect_config())
+                entry = _SessionEntry(ctx, await ctx.__aenter__())
+            else:
+                entry = await self._pool_get(key_index)
+            try:
+                text = await self._turn(entry, prompt)
+                if entry.turns >= self.config.session_turns:
+                    await entry.close()
                 else:
-                    await session.send_client_content(prompt)
-                chunks = []
-                async for message in session.receive():
-                    sc = message.server_content
-                    if not sc:
-                        continue
-                    if sc.output_transcription and sc.output_transcription.text:
-                        chunks.append(sc.output_transcription.text)
-                    if sc.turn_complete:
-                        break
-                return "".join(chunks).strip()
+                    await self._pool_put(key_index, entry)
+                return text
+            except Exception:
+                await entry.close()
+                raise
         except Exception as exc:
             limiter.note_error(exc)
             raise
@@ -605,11 +668,20 @@ def item_rows(parsed: dict, batch: List[dict], output_key: str = "en") -> List[d
     return rows
 
 
-def item_recipe(name: str, instructions: str, batch_size: int = 12,
+def item_recipe(name: str, instructions: str, batch_size: int = 1,
                 output_key: str = "en", output_tokens: int = 2048) -> JsonRecipe:
     """The generic batch-item recipe: `instructions` describes the task.
 
     See the module contract above: items in, `{"translations": [...]}` out.
+
+    `batch_size=1` is the default because it is faster for the usual
+    short-item workload. The model matters more than the batching:
+    gemini-3.1-flash-live-preview ran ~5x faster than gemini-3.8-live at 44
+    sessions on short transcripts; (translating transcripts, correcting ASR text): the
+    reply is spoken audio, so a batch only adds speech time, while the JSON
+    wrapper still pins the output to one parsable object. Batch larger only
+    when each item is tiny and you need fewer requests, and only with pooled
+    sessions (`session_pool=True`) — connecting per request halves throughput.
     """
     return JsonRecipe(
         name=name,
@@ -623,7 +695,7 @@ def item_recipe(name: str, instructions: str, batch_size: int = 12,
     )
 
 
-def twi_to_english_recipe(batch_size: int = 12,
+def twi_to_english_recipe(batch_size: int = 1,
                           src: str = "Asante Twi (Akan)",
                           dst: str = "English") -> JsonRecipe:
     """Translate a batch of Twi speech transcripts into English via a Live model."""
