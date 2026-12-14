@@ -26,8 +26,14 @@ Why it is shaped this way
 * **One pooled runner.** Sessions are pooled per key and recycled
   (`LiveTextConfig.session_pool`), so requests of any size reuse websockets
   instead of paying a connect per item.
-* **Optional bearer auth.** Set `SERVICE_API_KEYS` (comma-separated) to require
-  a token; each token gets a fair share of the measured capacity.
+* **Bearer auth for public exposure.** Put `SERVICE_API_KEYS=<token>,...` in
+  the `.env` (see below) and every request must send
+  `Authorization: Bearer <token>`; without it the API returns 401.
+  Generate one with `python -c "import secrets; print('gd_'+secrets.token_urlsafe(32))"`.
+
+Config file (`.env`, or `DATAGEN_ENV=/path/to/.env`):
+    GEMINI_KEYS=k1,k2,...
+    SERVICE_API_KEYS=gd_...          # omit to run open (local dev)
 
 Run
 ---
@@ -94,9 +100,17 @@ class Capacity:
 
 
 class TextGenService:
-    """One pooled LiveTextRunner shared by every request."""
+    """One pooled LiveTextRunner shared by every request.
+
+    Config comes from the environment plus an optional `.env` file: set
+    `DATAGEN_ENV` to its path (default `.env` in the working directory).
+    Existing environment variables always win over the file.
+    """
 
     def __init__(self) -> None:
+        from .env import load as _load_env
+
+        _load_env(os.environ.get("DATAGEN_ENV") or None)
         self.keys = _env_list("GEMINI_KEYS")
         if not self.keys:
             raise RuntimeError("GEMINI_KEYS is required (comma-separated Live API keys)")

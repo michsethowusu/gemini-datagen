@@ -470,9 +470,12 @@ Serve the batch-item path as an HTTP API whose rate tracks the measured Live
 throughput (sessions x keys):
 
 ```bash
-# locally
+# locally — config in a .env (or point DATAGEN_ENV at it); env vars still win
 pip install "gemini-datagen[server]"
-export GEMINI_KEYS=k1,k2,...          # optional: SERVICE_API_KEYS=t1,t2 for bearer auth
+cat > .env <<'ENV'
+GEMINI_KEYS=k1,k2,...
+SERVICE_API_KEYS=gd_...   # omit to run open; generate: python -c "import secrets; print('gd_'+secrets.token_urlsafe(32))"
+ENV
 uvicorn gemini_datagen.server:app --port 8000
 
 # or on Modal (one container so the session pool is shared)
@@ -488,6 +491,10 @@ Endpoints:
 | `POST /v1/generate` | `{"instructions": "...", "items": [{"id","text"}], "output_key": "en"}` — returns `{"results": [{"id", "<output_key>"}], "failed": [...], "rows_per_second"}` |
 | `GET /v1/capacity` | model, key count, session slots, measured rows/s over the last minute |
 | `GET /health` | liveness |
+
+With `SERVICE_API_KEYS` set, every call needs `Authorization: Bearer <token>`
+(401 otherwise) — that is the whole public-exposure story: one key in the
+`.env`, same token in the client.
 
 The opener semaphore is `len(keys) x workers_per_key` slots at 80% — the
 measured ceiling (`~17 rows/s` with 11 keys x 4 workers on
