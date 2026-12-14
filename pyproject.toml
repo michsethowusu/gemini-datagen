@@ -31,6 +31,8 @@ hf = ["datasets>=2.14"]
 # dependencies, and an extra naming a package that does not exist would fail to
 # install. Both are optional at runtime; the README gives the git install.
 dev = ["pytest>=7.0"]
+server = ["fastapi>=0.110", "uvicorn>=0.29"]
+modal = ["modal>=0.64"]
 
 [project.scripts]
 gemini-datagen = "gemini_datagen.cli:main"

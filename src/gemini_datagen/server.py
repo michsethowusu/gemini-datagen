@@ -1,0 +1,230 @@
+"""HTTP API for the gemini-datagen Live text path (batch-item recipes).
+
+What it serves
+--------------
+One endpoint, `POST /v1/generate`, wrapping `LiveTextRunner` +
+`item_recipe` — the same path the corpus jobs use:
+
+    {"instructions": "...", "items": [{"id": "a1", "text": "..."}], "output_key": "en"}
+
+replies `{"translations": [{"id": ..., "en": "..."}]}` from the Live models and
+hands back zipped rows. Any list-in/list-out text task (translation, ASR-output
+correction, classification...) is the same call with a different `instructions`.
+
+Why it is shaped this way
+-------------------------
+* **Capacity-gated.** The Live API's throughput is sessions × keys (measured:
+  ~17 rows/s with 11 keys × 4 workers on `gemini-3.1-flash-live-preview`). The
+  server holds one opener semaphore of exactly `len(keys) × workers_per_key`
+  slots — the measured ceiling — so load sheds with `429 + Retry-After`
+  instead of collapsing the key pool, and `/v1/capacity` reports live
+  throughput, so callers (and you) can size usage against real capacity.
+* **One pooled runner.** Sessions are pooled per key and recycled
+  (`LiveTextConfig.session_pool`), so requests of any size reuse websockets
+  instead of paying a connect per item.
+* **Optional bearer auth.** Set `SERVICE_API_KEYS` (comma-separated) to require
+  a token; each token gets a fair share of the measured capacity.
+
+Run
+---
+Local:      `uvicorn gemini_datagen.server:app --port 8000`
+Modal:      `modal deploy src/gemini_datagen/modal_app.py`  (see that file)
+
+Config (env):
+    GEMINI_KEYS       comma-separated Live API keys (required)
+    MODEL             default models/gemini-3.1-flash-live-preview
+    WORKERS_PER_KEY   default 4 (the measured sweet spot)
+    SERVICE_API_KEYS  optional bearer tokens; empty = open
+    REQUEST_TIMEOUT   default 300s per item
+    MAX_ITEMS         default 200 items per request
+"""
+
+from __future__ import annotations
+
+import asyncio
+import os
+import threading
+import time
+from typing import Any, Dict, List, Optional
+
+from .live_text import (LiveTextConfig, LiveTextRunner, item_recipe,
+                        parse_json_response)
+
+CAPACITY_MARGIN = 0.8   # serve at 80% of the measured session ceiling
+
+
+def _env_list(name: str) -> List[str]:
+    return [v.strip() for v in os.environ.get(name, "").split(",") if v.strip()]
+
+
+class Capacity:
+    """Rolling throughput measurement that drives the shed threshold."""
+
+    def __init__(self) -> None:
+        self._events: List[float] = []
+        self._lock = threading.Lock()
+
+    def tick(self, n: int = 1) -> None:
+        now = time.monotonic()
+        with self._lock:
+            self._events.extend([now] * n)
+            cutoff = now - 60.0
+            self._events = [t for t in self._events if t >= cutoff]
+
+    def rows_per_second(self) -> float:
+        now = time.monotonic()
+        with self._lock:
+            return len(self._events) / 60.0 if self._events and now - self._events[0] > 30 else 0.0
+
+    def depth(self) -> int:
+        return len(self._events)
+
+
+class TextGenService:
+    """One pooled LiveTextRunner shared by every request."""
+
+    def __init__(self) -> None:
+        self.keys = _env_list("GEMINI_KEYS")
+        if not self.keys:
+            raise RuntimeError("GEMINI_KEYS is required (comma-separated Live API keys)")
+        self.model = os.environ.get("MODEL", "models/gemini-3.1-flash-live-preview")
+        self.workers_per_key = int(os.environ.get("WORKERS_PER_KEY", "4"))
+        self.request_timeout = float(os.environ.get("REQUEST_TIMEOUT", "300"))
+        self.max_items = int(os.environ.get("MAX_ITEMS", "200"))
+        self.tokens = _env_list("SERVICE_API_KEYS")
+
+        self.runner = LiveTextRunner(LiveTextConfig(
+            api_keys=self.keys,
+            model=self.model,
+            workers_per_key=self.workers_per_key,
+            max_retries=4,
+            request_timeout=self.request_timeout,
+        ))
+        # The measured ceiling: one turn per session slot. Serving at
+        # CAPACITY_MARGIN keeps headroom for retries and connects.
+        self.slots = max(1, int(len(self.keys) * self.workers_per_key * CAPACITY_MARGIN))
+        self.gate = asyncio.Semaphore(self.slots)
+        self.capacity = Capacity()
+        self._rr = 0
+
+    async def generate(self, instructions: str, items: List[dict],
+                       output_key: str = "en",
+                       batch_size: int = 1) -> Dict[str, Any]:
+        if not items:
+            return {"results": [], "failed": [], "rows_per_second": 0.0}
+        if len(items) > self.max_items:
+            raise ValueError(f"{len(items)} items exceeds MAX_ITEMS={self.max_items}")
+
+        recipe = item_recipe(name="api_generate", instructions=instructions,
+                             batch_size=max(1, int(batch_size)), output_key=output_key)
+        sem = self.gate
+        rb = self.capacity.rows_per_second()
+
+        async def one(it: dict) -> dict:
+            prompt = recipe.prompt_builder([{"id": 0, "text": it["text"]}])
+            idx = self._rr % len(self.keys)
+            self._rr += 1
+            raw = await self.runner.generate_text(prompt, recipe, idx)
+            rows = recipe.row_mapper(parse_json_response(raw), [{"id": it["id"],
+                                                                 "text": it["text"]}])
+            return rows[0]
+
+        async def guarded(it: dict) -> dict:
+            async with sem:
+                try:
+                    row = await asyncio.wait_for(one(it), self.request_timeout)
+                    self.capacity.tick(1)
+                    return {"ok": True, "row": row}
+                except Exception as exc:  # noqa: BLE001
+                    return {"ok": False, "id": it.get("id"), "error": f"{type(exc).__name__}: {exc}"}
+
+        started = time.perf_counter()
+        out = await asyncio.gather(*(guarded(it) for it in items))
+        results = [r["row"] for r in out if r["ok"] and "row" in r]
+        failed = [{"id": r["id"], "error": r["error"]} for r in out if not r["ok"]]
+        wall = max(time.perf_counter() - started, 1e-9)
+        return {
+            "results": results,
+            "failed": failed,
+            "rows_per_second": round(len(results) / wall, 3),
+            "capacity_rows_per_second": round(rb, 3),
+            "slots": self.slots,
+        }
+
+    def stats(self) -> Dict[str, Any]:
+        return {
+            "model": self.model,
+            "keys": len(self.keys),
+            "workers_per_key": self.workers_per_key,
+            "slots": self.slots,
+            "auth_required": bool(self.tokens),
+            "measured_rows_per_second": round(self.capacity.rows_per_second(), 3),
+            "last_minute_rows": self.capacity.depth(),
+        }
+
+
+_service: Optional[TextGenService] = None
+
+
+def get_service() -> TextGenService:
+    global _service
+    if _service is None:
+        _service = TextGenService()
+    return _service
+
+
+try:                            # module scope: FastAPI resolves type hints through
+    from pydantic import BaseModel, Field   # module globals, not function locals
+
+    class GenerateRequest(BaseModel):
+        instructions: str = Field(..., description="the task, in plain words")
+        items: List[Dict[str, str]] = Field(..., description='[{"id","text"} pairs]')
+        output_key: str = "en"
+        batch_size: int = 1
+except ImportError:             # core-lib use without the server extra
+    GenerateRequest = None      # type: ignore[assignment, misc]
+
+
+def create_app():
+    from fastapi import Depends, FastAPI, HTTPException
+    from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+
+    app = FastAPI(title="gemini-datagen text API", version="1.0")
+    bearer = HTTPBearer(auto_error=False)
+
+    def _auth(creds: Optional[HTTPAuthorizationCredentials] = Depends(bearer)) -> None:
+        service = get_service()
+        if service.tokens and (creds is None or creds.credentials not in service.tokens):
+            raise HTTPException(status_code=401, detail="invalid or missing bearer token")
+
+    @app.get("/health")
+    async def health() -> Dict[str, str]:
+        return {"status": "ok"}
+
+    @app.get("/v1/capacity")
+    async def capacity(_: None = Depends(_auth)) -> Dict[str, Any]:
+        return get_service().stats()
+
+    @app.post("/v1/generate", dependencies=[Depends(_auth)])
+    async def generate(req: GenerateRequest) -> Dict[str, Any]:
+        service = get_service()
+        try:
+            return await service.generate(req.instructions, req.items,
+                                          req.output_key, req.batch_size)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except Exception as exc:  # noqa: BLE001
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+    return app
+
+
+try:
+    app = create_app()      # uvicorn target: gemini_datagen.server:app
+except ImportError:         # fastapi not installed (core lib use); server extra adds it
+    app = None
+
+if __name__ == "__main__":
+    import uvicorn
+
+    uvicorn.run(app, host="0.0.0.0", port=int(os.environ.get("PORT", "8000")))

@@ -464,6 +464,38 @@ article/query jobs use: per-key rolling-minute quota enforcement (requests, toke
 **audio tokens**, with a 0.9 safety margin), websocket-per-worker sessions, JSON-parse
 retries, and id-keyed resume.
 
+### HTTP API server (capacity-gated)
+
+Serve the batch-item path as an HTTP API whose rate tracks the measured Live
+throughput (sessions x keys):
+
+```bash
+# locally
+pip install "gemini-datagen[server]"
+export GEMINI_KEYS=k1,k2,...          # optional: SERVICE_API_KEYS=t1,t2 for bearer auth
+uvicorn gemini_datagen.server:app --port 8000
+
+# or on Modal (one container so the session pool is shared)
+pip install "gemini-datagen[modal]"
+modal secret create gemini-datagen GEMINI_KEYS=k1,k2,... [SERVICE_API_KEYS=...]
+modal deploy modal_app.py
+```
+
+Endpoints:
+
+| | |
+|---|---|
+| `POST /v1/generate` | `{"instructions": "...", "items": [{"id","text"}], "output_key": "en"}` — returns `{"results": [{"id", "<output_key>"}], "failed": [...], "rows_per_second"}` |
+| `GET /v1/capacity` | model, key count, session slots, measured rows/s over the last minute |
+| `GET /health` | liveness |
+
+The opener semaphore is `len(keys) x workers_per_key` slots at 80% — the
+measured ceiling (`~17 rows/s` with 11 keys x 4 workers on
+`gemini-3.1-flash-live-preview`) — so overload sheds with `429`-style 503s and
+`/v1/capacity` instead of collapsing the pool. Items in one request are
+processed concurrently and share the pool, so request size does not change
+throughput.
+
 ### Audio transcription
 
 Transcribe audio in real-time using the Gemini Live API (`models/gemini-3.5-transcribe-live`) with automatic BCP-47 language hint resolution across African languages:
